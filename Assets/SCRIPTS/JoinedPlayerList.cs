@@ -28,7 +28,6 @@ public class JoinedPlayerList : MonoBehaviour
             return;
         }
         Instance = this;
-        
     }
     private void Start()
     {
@@ -36,6 +35,8 @@ public class JoinedPlayerList : MonoBehaviour
         isReady = false;
         UpdateReadyButton();
         StartCoroutine(WaitForGameManager());
+
+        gameObject.SetActive(false);
     }
     private IEnumerator WaitForGameManager()
     {

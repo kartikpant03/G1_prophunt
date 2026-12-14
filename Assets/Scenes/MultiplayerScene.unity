@@ -259,7 +259,7 @@ GameObject:
   - component: {fileID: 470616489}
   - component: {fileID: 470616488}
   - component: {fileID: 470616491}
-  m_Layer: 7
+  m_Layer: 8
   m_Name: Cube
   m_TagString: Untagged
   m_Icon: {fileID: 0}
@@ -707,7 +707,7 @@ GameObject:
   - component: {fileID: 1437628418}
   - component: {fileID: 1437628417}
   - component: {fileID: 1437628420}
-  m_Layer: 7
+  m_Layer: 8
   m_Name: Sphere
   m_TagString: Untagged
   m_Icon: {fileID: 0}
@@ -834,7 +834,7 @@ GameObject:
   m_Component:
   - component: {fileID: 1563638451}
   - component: {fileID: 1563638452}
-  m_Layer: 7
+  m_Layer: 8
   m_Name: Props
   m_TagString: Untagged
   m_Icon: {fileID: 0}

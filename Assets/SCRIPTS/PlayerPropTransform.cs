@@ -17,6 +17,8 @@ public class PlayerPropTransform : NetworkBehaviour
 
     private GameObject propModel;
     private CharacterController playerController;
+    private int fppLayer;
+    private int tppLayer;
 
     private float defaultHeight;
     private float defaultRadius;
@@ -25,6 +27,10 @@ public class PlayerPropTransform : NetworkBehaviour
     private void Awake()
     {
         inputActions = new InputSystem_Actions();
+
+
+        fppLayer = LayerMask.NameToLayer("FPPplayer");
+        tppLayer = LayerMask.NameToLayer("TPPplayer");
     }
     public override void OnNetworkSpawn()
     {
@@ -36,38 +42,44 @@ public class PlayerPropTransform : NetworkBehaviour
         if (IsOwner)
         {
             inputActions.Enable();
-            playerController = player.GetComponent<CharacterController>();
             EnableFPPCamera(true);
+
+            playerController = player.GetComponent<CharacterController>();
+            defaultHeight = playerController.height;
+            defaultRadius = playerController.radius;
+            defaultCenter = playerController.center;
+        }
+    }
+    public override void OnNetworkDespawn()
+    {
+        if (playerData != null)
+        {
+            playerData.CurrentPropId.OnValueChanged -= OnPropChanged;
+            playerData.IsProp.OnValueChanged -= OnPropStateChanged;
         }
 
-        defaultHeight = playerController.height;
-        defaultRadius = playerController.radius;
-        defaultCenter = playerController.center;
-    }
-    public override void OnNetworkDespawn() 
-    {
         if (IsOwner)
             inputActions.Disable();
-
-        playerData.CurrentPropId.OnValueChanged -= OnPropChanged;
-        playerData.IsProp.OnValueChanged -= OnPropStateChanged;
     }
     private void Update()
     {
         if (!IsOwner) return;
 
-        if (Keyboard.current.bKey.wasPressedThisFrame)
+        if (Keyboard.current.bKey.wasPressedThisFrame && playerData.CurrentPropId.Value >= 0)
         {
             Debug.Log("B key pressed");
-            TransformToCharacterServerRpc();
+            ToggleCharacterPropServerRpc();
         }
 
         if (inputActions.Player.Interact.WasPressedThisFrame())
         {
             Debug.Log("E key pressed");
             Ray propRay = new (mainCamera.transform.position, mainCamera.transform.forward);
-            if (Physics.Raycast(propRay, out RaycastHit propHit, 5f))
+            if (Physics.Raycast(propRay, out RaycastHit propHit, 15f))
             {
+                Debug.DrawRay(propRay.origin, propRay.direction * propHit.distance, Color.green);
+                Debug.Log("Hit: " + propHit.collider.name);
+
                 GameObject newProp = propHit.collider.gameObject;
                 if (newProp.layer == LayerMask.NameToLayer("Props"))
                 {
@@ -76,8 +88,11 @@ public class PlayerPropTransform : NetworkBehaviour
 
                     TransformToPropServerRpc(propDetail.propID);
                     EnableTPPCamera(true);
-                    UpdateCharacterController(propDetail);
                 }
+            }
+            else
+            {
+                Debug.DrawRay(propRay.origin, propRay.direction * propHit.distance, Color.red);
             }
         }
         if (Keyboard.current.vKey.wasPressedThisFrame)
@@ -90,15 +105,18 @@ public class PlayerPropTransform : NetworkBehaviour
     }
     [Rpc(SendTo.Server)] private void TransformToPropServerRpc(int propId)
     {
+        Debug.Log("Server RPC");
         playerData.CurrentPropId.Value = propId;
         playerData.IsProp.Value = true;
     }
-    [Rpc(SendTo.Server)] private void TransformToCharacterServerRpc()
+    [Rpc(SendTo.Server)] private void ToggleCharacterPropServerRpc()
     {
-        playerData.IsProp.Value = false;
+        Debug.Log("Server RPC");
+        playerData.IsProp.Value = !playerData.IsProp.Value;
     }
     private void OnPropChanged(int oldValue, int newValue)
     {
+        Debug.Log("Prop Changed: " + newValue);
         if (newValue == -1)
             return;
 
@@ -107,10 +125,14 @@ public class PlayerPropTransform : NetworkBehaviour
 
         PropObject prop = PropDatabase.Instance.props[newValue];
         propModel = Instantiate(prop.propPrefab, propParent);
+        propModel.transform.localPosition = Vector3.zero;
+        propModel.transform.localRotation = Quaternion.identity;
+        propModel.transform.localScale = Vector3.one;
         UpdateCharacterController(prop);
     }
     private void OnPropStateChanged(bool oldValue, bool newValue)
     {
+        Debug.Log("IsProp = " + newValue);
         if (newValue)
             TransformCharacterToProp();
         else
@@ -127,9 +149,12 @@ public class PlayerPropTransform : NetworkBehaviour
             propModel = null;
         }
 
-        playerController.height = defaultHeight;
-        playerController.radius = defaultRadius;
-        playerController.center = defaultCenter;
+        if (IsOwner)
+        {
+            playerController.height = defaultHeight;
+            playerController.radius = defaultRadius;
+            playerController.center = defaultCenter;
+        }
     }
     private void TransformCharacterToProp()
     {
@@ -138,6 +163,8 @@ public class PlayerPropTransform : NetworkBehaviour
     }
     private void UpdateCharacterController(PropObject propDetails)
     {
+        if (!IsOwner) return;
+
         playerController.height = propDetails.controllerHeight;
         playerController.radius = propDetails.controllerWidth;
         playerController.center = propDetails.controllerCentre;
@@ -146,18 +173,18 @@ public class PlayerPropTransform : NetworkBehaviour
     {
         playerFPPCamera.enabled = value;
         playerTPPCamera.enabled = !value;
-        foreach (GameObject child in characterModel.transform)
+        foreach (Transform child in characterModel.GetComponentsInChildren<Transform>(true))
         {
-            child.layer = LayerMask.NameToLayer("FPPplayer");
+            child.gameObject.layer = fppLayer;
         }
     }
     public void EnableTPPCamera(bool value)
     {
         playerTPPCamera.enabled = value;
         playerFPPCamera.enabled = !value;
-        foreach (GameObject child in characterModel.transform)
+        foreach (Transform child in characterModel.GetComponentsInChildren<Transform>(true))
         {
-            child.layer = LayerMask.NameToLayer("TPPplayer");
+            child.gameObject.layer = tppLayer;
         }
     }
 }
