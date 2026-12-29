@@ -5,12 +5,6 @@ using UnityEngine;
 public class GameManager : NetworkBehaviour
 {
     public static GameManager Instance { get; private set; }
-
-    [NonSerialized] public NetworkVariable<MatchState> currentState = new(MatchState.Warmup);
-    private NetworkVariable<float> countdownTimer = new(10f);
-    public NetworkList<PlayerReadyData> playerReadyList;
-    public bool IsInitialized;
-
     public enum MatchState
     {
         Warmup,
@@ -19,47 +13,55 @@ public class GameManager : NetworkBehaviour
         Finished
     }
 
+    [Header("Settings")]
+    [SerializeField] private int minPlayersToStart = 1;
+    [SerializeField] private float countdownDuration = 10f;
+    [SerializeField] private float lockCountdownAt = 3f;
+    [NonSerialized] public NetworkVariable<MatchState> currentState = new(MatchState.Warmup);
+    private NetworkVariable<float> countdownTimer = new(10f);
+    public NetworkList<PlayerReadyData> playerReadyList;
+
+    public bool IsInitialized { get; private set; }
     private bool countdownStarted;
+    private bool InLobbyPhase => currentState.Value == MatchState.Warmup || currentState.Value == MatchState.Countdown;
+    public bool CanToggleReady => currentState.Value == MatchState.Warmup ||
+                                  (currentState.Value == MatchState.Countdown && countdownTimer.Value > lockCountdownAt);
 
     private void Awake()
     {
-        if (Instance != null && Instance != this)
-        {
-            Destroy(gameObject);
-            return;
-        }
-
         Instance = this;
-        DontDestroyOnLoad(gameObject);
         IsInitialized = false;
         playerReadyList = new NetworkList<PlayerReadyData>();
+    }
+    public override void OnDestroy()
+    {
+        if (Instance == this)
+            Instance = null;
+
+        base.OnDestroy();
     }
     public override void OnNetworkSpawn()
     {
         if (IsServer)
-        {
-            Debug.Log("Player List Initialized");
             NetworkManager.Singleton.OnClientDisconnectCallback += OnClientDisconnected;
-            IsInitialized = true;
-        }
+
+        IsInitialized = true;
     }
     public override void OnNetworkDespawn()
     {
         if (IsServer)
-        {
             NetworkManager.Singleton.OnClientDisconnectCallback -= OnClientDisconnected;
-        }
+
+        IsInitialized = false;
     }
     private void Update()
     {
-        if (!IsHost) return;
+        if (!IsServer || !IsSpawned) return;
+        if (currentState.Value != MatchState.Countdown) return;
 
-        if (currentState.Value == MatchState.Countdown)
-        {
-            countdownTimer.Value -= Time.deltaTime;
-            if (countdownTimer.Value <= 0)
-                StartMatch();
-        }
+        countdownTimer.Value -= Time.deltaTime;
+        if (countdownTimer.Value <= 0f)
+            StartMatch();
     }
 
     private void OnClientDisconnected(ulong clientId)
@@ -70,29 +72,33 @@ public class GameManager : NetworkBehaviour
                 playerReadyList.RemoveAt(i);
                 break;
             }
+        if (InLobbyPhase)
+            CheckAllPlayersReady();
     }
     public void AddPlayerData(ulong clientId, string newName)
     {
+        if (!IsServer) return;
+
         foreach (var player in playerReadyList)
             if (player.clientId == clientId)
                 return;
 
-        PlayerReadyData data = new ()
+        playerReadyList.Add(new PlayerReadyData
         {
             playerName = newName,
             clientId = clientId,
             isReady = false
-        };
-        Debug.Log($"AddPlayerData called. IsSpawned={IsSpawned}");
-        playerReadyList.Add(data);
-        Debug.Log($"AddPlayerData called. IsSpawned={IsSpawned}");
-    }
-    [Rpc(SendTo.Server)] public void ToggleReadyServerRpc(RpcParams rpcParams = default)
-    {
-        ulong senderId = rpcParams.Receive.SenderClientId;
+        });
 
-        if (currentState.Value == MatchState.Countdown && countdownTimer.Value <= 3f)
-            return;
+        if (InLobbyPhase)
+            CheckAllPlayersReady();
+    }
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Everyone)] 
+    public void ToggleReadyServerRpc(RpcParams rpcParams = default)
+    {
+        if (!CanToggleReady) return;
+
+        ulong senderId = rpcParams.Receive.SenderClientId;
 
         for (int i = 0; i < playerReadyList.Count; i++)
             if (playerReadyList[i].clientId == senderId)
@@ -108,13 +114,19 @@ public class GameManager : NetworkBehaviour
     }
     private void CheckAllPlayersReady()
     {
+        if (playerReadyList.Count < minPlayersToStart)
+        {
+            StopCountdown();
+            return;
+        }
         foreach (var player in playerReadyList)
+        {
             if (player.isReady == false)
             {
                 StopCountdown();
                 return;
-            } 
-
+            }
+        }
         StartCountdown();    
     }
     private void StartCountdown()
@@ -123,7 +135,7 @@ public class GameManager : NetworkBehaviour
 
         countdownStarted = true;
         currentState.Value = MatchState.Countdown;
-        countdownTimer.Value = 10f;
+        countdownTimer.Value = countdownDuration;
     }
     private void StopCountdown()
     {
@@ -131,10 +143,11 @@ public class GameManager : NetworkBehaviour
 
         countdownStarted = false;
         currentState.Value = MatchState.Warmup;
-        countdownTimer.Value = 10f;
+        countdownTimer.Value = countdownDuration;
     }
     private void StartMatch()
     {
+        countdownStarted = false;
         currentState.Value = MatchState.InGame;
         Debug.Log("MATCH STARTED");
 
@@ -152,12 +165,18 @@ public class GameManager : NetworkBehaviour
     }
     public void ResetLobby()
     {
-        playerReadyList.Clear();
+        if (!IsServer) return;
 
-        currentState.Value = MatchState.Warmup;
-        countdownTimer.Value = 10f;
+        for (int i = 0; i < playerReadyList.Count; i++)
+        {
+            PlayerReadyData data = playerReadyList[i];
+            data.isReady = false;
+            playerReadyList[i] = data;
+        }
 
         countdownStarted = false;
+        currentState.Value = MatchState.Warmup;
+        countdownTimer.Value = countdownDuration;
     }
     public MatchState GetMatchState()
     {

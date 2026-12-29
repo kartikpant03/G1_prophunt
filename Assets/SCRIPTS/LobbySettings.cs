@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using Unity.Netcode;
 using Unity.Netcode.Transports.UTP;
 using Unity.Services.Authentication;
+using Unity.Services.Core;
 using Unity.Services.Lobbies;
 using Unity.Services.Lobbies.Models;
 using Unity.Services.Relay;
@@ -16,6 +17,10 @@ public class LobbySettings : MonoBehaviour
 {
     public static LobbySettings Instance { get; private set; }
     private const string Relay_JoinCode_Key = "RelayJoinCode";
+    private const string IdleVoiceRoomName = "Lobby";
+    private const float HeartbeatInterval = 15f;
+    private const float LobbyListInterval = 2f;
+    private const int MaxLobbyNameLength = 64;
 
     public event EventHandler CreateLobbyFailed;
     public event EventHandler QuickJoinLobbyFailed;
@@ -28,21 +33,20 @@ public class LobbySettings : MonoBehaviour
         public List<Lobby> lobbyList;
     }
 
+    [SerializeField] private GameObject gameManagerPrefab;
+
     private float heartBeatTimer;
     private float lobbyListTimer;
     private Lobby joinedLobby;
+    private bool isBusy;
+    private bool isListing;
+    private string activeVoiceRoom;
 
-    private void Start()
-    {
-        NetworkManager.Singleton.OnClientDisconnectCallback += OnClientDisconnected;
-        heartBeatTimer = 1f;
-        lobbyListTimer = 1f;
-        EventSystem.current.SetSelectedGameObject(null);
-    }
     private void Awake()
     {
-        if (Instance != null && Instance != this)  // FOR CLEAN UP:
+        if (Instance != null && Instance != this)
         {
+            enabled = false;        // the duplicate must not run Start / Update
             Destroy(gameObject);
             return;
         }
@@ -50,10 +54,29 @@ public class LobbySettings : MonoBehaviour
         Instance = this;
         DontDestroyOnLoad(gameObject);
     }
+    private void Start()
+    {
+        heartBeatTimer = 1f;
+        lobbyListTimer = 1f;
+
+        if (EventSystem.current != null)
+            EventSystem.current.SetSelectedGameObject(null);
+    }
+    private void OnDestroy()
+    {
+        UnsubscribeDisconnect();
+
+        if (Instance == this)
+            Instance = null;
+    }
+
     private void Update()
     {
-        StartHeartBeat();
-        UpdateLobbyList();
+        if (!ServicesReady())
+            return;
+
+        HandleHeartBeat();
+        HandleLobbyList();
     }
     public Lobby GetLobby()
     {
@@ -61,258 +84,394 @@ public class LobbySettings : MonoBehaviour
     }
     public bool IsLobbyHost()
     {
-        return joinedLobby != null && joinedLobby.HostId == AuthenticationService.Instance.PlayerId;
+        return joinedLobby != null && ServicesReady() && joinedLobby.HostId == AuthenticationService.Instance.PlayerId;
     }
-    public void StartHeartBeat()
+    private static bool ServicesReady()
     {
-        if (IsLobbyHost())
-        {
-            heartBeatTimer -= Time.deltaTime;
-            if (heartBeatTimer <= 0f)
-            {
-                float heartBeatMaxTime = 15f;
-                heartBeatTimer = heartBeatMaxTime;
+        return UnityServices.State == ServicesInitializationState.Initialized && AuthenticationService.Instance.IsSignedIn;
+    }
+    public void HandleHeartBeat()
+    {
+        if (!IsLobbyHost())
+            return;
 
-                LobbyService.Instance.SendHeartbeatPingAsync(joinedLobby.Id);
-            }
+        heartBeatTimer -= Time.deltaTime;
+        if (heartBeatTimer > 0f)
+            return;
+
+        heartBeatTimer = HeartbeatInterval;
+        SendHeartbeat(joinedLobby.Id);
+    }
+    private async void SendHeartbeat(string lobbyId)
+    {
+        try
+        {
+            await LobbyService.Instance.SendHeartbeatPingAsync(lobbyId);
+        }
+        catch (Exception e)
+        {
+            Debug.LogWarning("Lobby heartbeat failed: " + e.Message);
         }
     }
-    public void UpdateLobbyList()
+    private void HandleLobbyList()
     {
-        if (joinedLobby == null && AuthenticationService.Instance.IsSignedIn && SceneManager.GetActiveScene().name == SceneLoader.Scene.LobbyScene.ToString())
-        {
-            lobbyListTimer -= Time.deltaTime;
-            if (lobbyListTimer <= 0f)
-            {
-                float lobbyListMaxTime = 2f;
-                lobbyListTimer = lobbyListMaxTime;
-                ListLobbies();
-            }
-        }
+        if (joinedLobby != null || isBusy || isListing)
+            return;
+
+        if (SceneManager.GetActiveScene().name != SceneLoader.Scene.LobbyScene.ToString())
+            return;
+
+        lobbyListTimer -= Time.deltaTime;
+        if (lobbyListTimer > 0f)
+            return;
+
+        lobbyListTimer = LobbyListInterval;
+        ListLobbies();
     }
     private async void ListLobbies()
     {
+        isListing = true;
         try
         {
             QueryLobbiesOptions queryLobbiesOptions = new QueryLobbiesOptions()
             {
                 Filters = new List<QueryFilter>
-            {
-                new QueryFilter(QueryFilter.FieldOptions.AvailableSlots, "0", QueryFilter.OpOptions.GT)
-            }
+                {
+                    new QueryFilter(QueryFilter.FieldOptions.AvailableSlots, "0", QueryFilter.OpOptions.GT)
+                }
             };
             QueryResponse queryResponse = await LobbyService.Instance.QueryLobbiesAsync(queryLobbiesOptions);
+
+            if (joinedLobby != null)
+                return;
 
             LobbyListChanged?.Invoke(this, new LobbyListChangedEventArgs
             {
                 lobbyList = queryResponse.Results
             });
         }
-        catch (LobbyServiceException e)
+        catch (Exception e)
         {
             Debug.Log(e);
         }
-    }
-    private async Task<Allocation> AllocateRelay()
-    {
-        try
+        finally
         {
-            Allocation allocation = await RelayService.Instance.CreateAllocationAsync(CreateLobby.Instance.maxPlayers - 1);
-            return allocation;
-        }
-        catch (RelayServiceException e)
-        {
-            Debug.Log(e);
-            return default;
-        }
-    }
-    private async Task<string> GetRelayJoinCode(Allocation allocation)
-    {
-        try
-        {
-            string relayJoinCode = await RelayService.Instance.GetJoinCodeAsync(allocation.AllocationId);
-            return relayJoinCode;
-        }
-        catch (RelayServiceException e) 
-        {
-            Debug.Log(e);
-            return default;
-        }
-    }
-    private async Task<JoinAllocation> JoinRelay(string joinCode)
-    {
-        try
-        {
-            JoinAllocation joinAllocation = await RelayService.Instance.JoinAllocationAsync(joinCode);
-            return joinAllocation;
-        }
-        catch (RelayServiceException e)
-        {
-            Debug.Log(e);
-            return default;
+            isListing = false;
         }
     }
     public async void CreateNewLobby(string lobbyName, bool isPrivate)
     {
-        try
-        {
-            joinedLobby = await LobbyService.Instance.CreateLobbyAsync(lobbyName, CreateLobby.Instance.maxPlayers, new CreateLobbyOptions
-            {
-                IsPrivate = isPrivate,
-            });
-
-            Allocation allocation = await AllocateRelay(); 
-            string relayJoinCode = await GetRelayJoinCode(allocation);
-            await LobbyService.Instance.UpdateLobbyAsync(joinedLobby.Id, new UpdateLobbyOptions
-            {
-                Data = new Dictionary<string, DataObject>
-                {
-                    { Relay_JoinCode_Key, new DataObject(DataObject.VisibilityOptions.Member, relayJoinCode)}
-                }
-            });
-
-            NetworkManager.Singleton.GetComponent<UnityTransport>().SetRelayServerData(AllocationUtils.ToRelayServerData(allocation, "dtls"));
-
-            StartHost();
-
-        }
-        catch (LobbyServiceException e)
-        {
-            Debug.Log(e);
-            CreateLobbyFailed?.Invoke(this, EventArgs.Empty);
-        }
-    }
-    public async void JoinLobbyByCode(string lobbyCode)
-    {
-        try
-        {
-            joinedLobby = await LobbyService.Instance.JoinLobbyByCodeAsync(lobbyCode);
-
-            string relayJoinCode = joinedLobby.Data[Relay_JoinCode_Key].Value;
-            JoinAllocation joinAllocation = await JoinRelay(relayJoinCode); 
-
-            NetworkManager.Singleton.GetComponent<UnityTransport>().SetRelayServerData(AllocationUtils.ToRelayServerData(joinAllocation, "dtls"));
-
-            StartClient();
-        }
-        catch (LobbyServiceException e)
-        {
-            Debug.Log(e);
-            JoinLobbyCodeFailed?.Invoke(this, EventArgs.Empty);
-        }
-    }
-    public async void JoinLobbyByID(string lobbyID)
-    {
-        try
-        {
-            joinedLobby = await LobbyService.Instance.JoinLobbyByIdAsync(lobbyID);
-
-            string relayJoinCode = joinedLobby.Data[Relay_JoinCode_Key].Value;
-            JoinAllocation joinAllocation = await JoinRelay(relayJoinCode);
-
-            NetworkManager.Singleton.GetComponent<UnityTransport>().SetRelayServerData(AllocationUtils.ToRelayServerData(joinAllocation, "dtls"));
-
-            StartClient();
-        }
-        catch (LobbyServiceException e)
-        {
-            Debug.Log(e);
-            JoinLobbyCodeFailed?.Invoke(this, EventArgs.Empty);
-        }
-    }
-    public async void QuickJoinLobby()
-    {
-        try
-        {
-            joinedLobby = await LobbyService.Instance.QuickJoinLobbyAsync();
-
-            string relayJoinCode = joinedLobby.Data[Relay_JoinCode_Key].Value;
-            JoinAllocation joinAllocation = await JoinRelay(relayJoinCode);
-
-            NetworkManager.Singleton.GetComponent<UnityTransport>().SetRelayServerData(AllocationUtils.ToRelayServerData(joinAllocation, "dtls"));
-
-            StartClient();
-        }
-        catch (LobbyServiceException e)
-        {
-            Debug.Log(e);
-            QuickJoinLobbyFailed?.Invoke(this, EventArgs.Empty);
-        }
-    }
-    public async void LeaveCurrentLobby()
-    {
-        try
-        {
-            if (IsLobbyHost())
-            {
-                StopHost();
-                await LobbyService.Instance.DeleteLobbyAsync(joinedLobby.Id);
-            }
-            else
-            {
-                StopClient();
-                await LobbyService.Instance.RemovePlayerAsync(joinedLobby.Id, AuthenticationService.Instance.PlayerId);
-            }
-            SceneLoader.SceneLoaderCallback();
-        }
-        catch (LobbyServiceException e)
-        {
-            Debug.Log(e);
-            LeaveLobbyFailed?.Invoke(this, EventArgs.Empty);
-        }
-    }
-
-    private async void StartHost()
-    {
-        await VivoxChat.Instance.JoinVivoxRoom(joinedLobby.Name);
-        VivoxChat.Instance.currentRoomName = joinedLobby.Name;
-
-        NetworkManager.Singleton.StartHost();
-        SceneLoader.LoadNetwork(SceneLoader.Scene.MultiplayerScene);    
-    }
-    private async void StopHost()
-    {
-        if (NetworkManager.Singleton.IsHost || NetworkManager.Singleton.IsServer)
-        {
-            NetworkManager.Singleton.Shutdown();
-
-            SceneLoader.Load(SceneLoader.Scene.LobbyScene);
-            GameManager.Instance.ResetLobby();
-
-            await VivoxChat.Instance.LeaveVivoxRoom(joinedLobby.Name);
-            VivoxChat.Instance.currentRoomName = "Lobby";
-        }
-    }
-    private async void StartClient()
-    {
-        VivoxChat.Instance.currentRoomName = joinedLobby.Name;
-        await VivoxChat.Instance.JoinVivoxRoom(joinedLobby.Name);
-
-        NetworkManager.Singleton.StartClient();
-    }
-    public async void StopClient()
-    {
-        if (NetworkManager.Singleton == null)
+        if (isBusy || joinedLobby != null)
             return;
 
-        await VivoxChat.Instance.LeaveVivoxRoom(joinedLobby.Name);
-        VivoxChat.Instance.currentRoomName = "Lobby";
-
-        if (NetworkManager.Singleton.IsClient && !NetworkManager.Singleton.IsHost)
+        isBusy = true;
+        try
         {
-            NetworkManager.Singleton.Shutdown();
+            await ShutdownNetworkAsync();
+
+            int maxPlayers = GetMaxPlayers();
+
+            Allocation allocation = await RelayService.Instance.CreateAllocationAsync(Mathf.Max(1, maxPlayers - 1));
+            string relayJoinCode = await RelayService.Instance.GetJoinCodeAsync(allocation.AllocationId);
+
+            joinedLobby = await LobbyService.Instance.CreateLobbyAsync(CleanLobbyName(lobbyName), maxPlayers, new CreateLobbyOptions
+            {
+                IsPrivate = isPrivate,
+                Data = new Dictionary<string, DataObject>
+                {
+                    { Relay_JoinCode_Key, new DataObject(DataObject.VisibilityOptions.Member, relayJoinCode) }
+                }
+            });
+            heartBeatTimer = HeartbeatInterval;
+
+            SetRelayData(allocation);
+            await StartHostSessionAsync();
+        }
+        catch (Exception e)
+        {
+            Debug.Log(e);
+            await LeaveSessionAsync();
+            CreateLobbyFailed?.Invoke(this, EventArgs.Empty);
+        }
+        finally
+        {
+            isBusy = false;
         }
     }
+    public void JoinLobbyByCode(string lobbyCode)
+    {
+        string code = string.IsNullOrWhiteSpace(lobbyCode) ? string.Empty : lobbyCode.Trim().ToUpperInvariant();
+
+        JoinFlow(() => LobbyService.Instance.JoinLobbyByCodeAsync(code), () => JoinLobbyCodeFailed?.Invoke(this, EventArgs.Empty));
+    }
+
+    public void JoinLobbyByID(string lobbyID)
+    {
+        JoinFlow(() => LobbyService.Instance.JoinLobbyByIdAsync(lobbyID), () => JoinLobbyCodeFailed?.Invoke(this, EventArgs.Empty));
+    }
+
+    public void QuickJoinLobby()
+    {
+        JoinFlow(() => LobbyService.Instance.QuickJoinLobbyAsync(), () => QuickJoinLobbyFailed?.Invoke(this, EventArgs.Empty));
+    }
+
+    private async void JoinFlow(Func<Task<Lobby>> joinRequest, Action raiseFailed)
+    {
+        if (isBusy || joinedLobby != null)
+            return;
+
+        isBusy = true;
+        try
+        {
+            await ShutdownNetworkAsync();
+
+            joinedLobby = await joinRequest();
+
+            if (joinedLobby.Data == null || !joinedLobby.Data.TryGetValue(Relay_JoinCode_Key, out DataObject relayCode))
+                throw new InvalidOperationException("The lobby has no relay join code.");
+
+            JoinAllocation joinAllocation = await RelayService.Instance.JoinAllocationAsync(relayCode.Value);
+            SetRelayData(joinAllocation);
+
+            await StartClientSessionAsync();
+        }
+        catch (Exception e)
+        {
+            Debug.Log(e);
+            await LeaveSessionAsync();
+            raiseFailed?.Invoke();
+        }
+        finally
+        {
+            isBusy = false;
+        }
+    }
+
+    public async void LeaveCurrentLobby()
+    {
+        if (isBusy)
+            return;
+
+        isBusy = true;
+        try
+        {
+            bool lobbyCleanedUp = await LeaveSessionAsync();
+            if (!lobbyCleanedUp)
+                LeaveLobbyFailed?.Invoke(this, EventArgs.Empty);
+        }
+        finally
+        {
+            isBusy = false;
+        }
+    }
+
     private async void OnClientDisconnected(ulong clientId)
     {
-        if (!IsLobbyHost())
-        {
-            SceneLoader.Load(SceneLoader.Scene.LobbyScene);
+        if (isBusy)
+            return;
 
-            await VivoxChat.Instance.LeaveVivoxRoom(VivoxChat.Instance.currentRoomName);
-            VivoxChat.Instance.currentRoomName = "Lobby";
+        isBusy = true;
+        try
+        {
+            Debug.Log("Disconnected from the host.");
+            await LeaveSessionAsync();
+        }
+        finally
+        {
+            isBusy = false;
+        }
+    }
+
+    private async Task<bool> LeaveSessionAsync()
+    {
+        bool lobbyCleanedUp = false;
+        bool sceneQueued = false;
+
+        try
+        {
+            UnsubscribeDisconnect();
+            await ShutdownNetworkAsync();
+
+            SceneLoader.Load(SceneLoader.Scene.LobbyScene);
+            sceneQueued = true;
+
+            lobbyCleanedUp = await CleanUpServicesAsync();
+        }
+        catch (Exception e)
+        {
+            Debug.LogException(e);
+        }
+        finally
+        {
+            if (!sceneQueued)
+                SceneLoader.Load(SceneLoader.Scene.LobbyScene);
 
             SceneLoader.SceneLoaderCallback();
         }
+
+        return lobbyCleanedUp;
+    }
+
+    private async Task<bool> CleanUpServicesAsync()
+    {
+        await TryLeaveVoiceAsync();
+
+        Lobby lobby = joinedLobby;
+        joinedLobby = null;
+
+        if (lobby == null)
+            return true;
+
+        if (!ServicesReady())
+            return false;
+
+        string playerId = AuthenticationService.Instance.PlayerId;
+        try
+        {
+            if (lobby.HostId == playerId)
+                await LobbyService.Instance.DeleteLobbyAsync(lobby.Id);
+            else
+                await LobbyService.Instance.RemovePlayerAsync(lobby.Id, playerId);
+
+            return true;
+        }
+        catch (LobbyServiceException e) when (e.Reason == LobbyExceptionReason.LobbyNotFound)
+        {
+            return true;
+        }
+        catch (Exception e)
+        {
+            Debug.Log(e);
+            return false;
+        }
+    }
+
+    private async Task StartHostSessionAsync()
+    {
+        await TryJoinVoiceAsync();
+
+        NetworkManager nm = NetworkManager.Singleton;
+        if (nm == null)
+            throw new InvalidOperationException("There is no NetworkManager in the scene.");
+
+        if (!nm.StartHost())
+            throw new InvalidOperationException("NetworkManager.StartHost() failed.");
+
+        SpawnGameManager();
+        SceneLoader.LoadNetwork(SceneLoader.Scene.MultiplayerScene);
+    }
+
+    private async Task StartClientSessionAsync()
+    {
+        await TryJoinVoiceAsync();
+
+        NetworkManager nm = NetworkManager.Singleton;
+        if (nm == null)
+            throw new InvalidOperationException("There is no NetworkManager in the scene.");
+
+        nm.OnClientDisconnectCallback += OnClientDisconnected;
+
+        if (!nm.StartClient())
+            throw new InvalidOperationException("NetworkManager.StartClient() failed.");
+    }
+
+    private void SpawnGameManager()
+    {
+        if (GameManager.Instance != null)
+            return;
+
+        if (gameManagerPrefab == null || !gameManagerPrefab.TryGetComponent(out NetworkObject prefabNetworkObject))
+            throw new InvalidOperationException("LobbySettings: 'Game Manager Prefab' is missing or has no NetworkObject.");
+
+        GameObject gameManager = Instantiate(gameManagerPrefab);
+        gameManager.GetComponent<NetworkObject>().Spawn();
+    }
+
+    private static async Task ShutdownNetworkAsync()
+    {
+        NetworkManager nm = NetworkManager.Singleton;
+        if (nm == null)
+            return;
+
+        if (nm.IsListening)
+            nm.Shutdown();
+
+        while (nm != null && nm.ShutdownInProgress)
+            await Task.Yield();
+    }
+
+    private void UnsubscribeDisconnect()
+    {
+        if (NetworkManager.Singleton != null)
+            NetworkManager.Singleton.OnClientDisconnectCallback -= OnClientDisconnected;
+    }
+
+    private static UnityTransport GetTransport()
+    {
+        if (NetworkManager.Singleton == null || !NetworkManager.Singleton.TryGetComponent(out UnityTransport transport))
+            throw new InvalidOperationException("The NetworkManager has no UnityTransport.");
+
+        return transport;
+    }
+
+    private static void SetRelayData(Allocation allocation)
+    {
+        GetTransport().SetRelayServerData(AllocationUtils.ToRelayServerData(allocation, "dtls"));
+    }
+
+    private static void SetRelayData(JoinAllocation joinAllocation)
+    {
+        GetTransport().SetRelayServerData(AllocationUtils.ToRelayServerData(joinAllocation, "dtls"));
+    }
+
+    private async Task TryJoinVoiceAsync()
+    {
+        if (VivoxChat.Instance == null || joinedLobby == null)
+            return;
+
+        string room = joinedLobby.Id;
+
+        try
+        {
+            await VivoxChat.Instance.JoinVivoxRoom(room);
+            VivoxChat.Instance.currentRoomName = room;
+            activeVoiceRoom = room;
+        }
+        catch (Exception e)
+        {
+            Debug.LogWarning("Voice chat is not available: " + e.Message);
+        }
+    }
+
+    private async Task TryLeaveVoiceAsync()
+    {
+        string room = activeVoiceRoom;
+        activeVoiceRoom = null;
+
+        if (room == null || VivoxChat.Instance == null)
+            return;
+
+        try
+        {
+            await VivoxChat.Instance.LeaveVivoxRoom(room);
+        }
+        catch (Exception e)
+        {
+            Debug.LogWarning("Leaving the voice room failed: " + e.Message);
+        }
+
+        VivoxChat.Instance.currentRoomName = IdleVoiceRoomName;
+    }
+
+    private static int GetMaxPlayers()
+    {
+        int max = CreateLobby.Instance != null ? CreateLobby.Instance.maxPlayers : 4;
+        return Mathf.Clamp(max, 1, 100);
+    }
+
+    private static string CleanLobbyName(string raw)
+    {
+        string name = string.IsNullOrWhiteSpace(raw) ? "Lobby" : raw.Trim();
+        return name.Length > MaxLobbyNameLength ? name.Substring(0, MaxLobbyNameLength) : name;
     }
 }

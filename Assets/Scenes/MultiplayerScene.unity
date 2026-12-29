@@ -372,10 +372,10 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::PropObject
   propID: 0
-  controllerHeight: 0
-  controllerWidth: 0
-  controllerCentre: {x: 0, y: 0, z: 0}
   propPrefab: {fileID: 470616486}
+  controllerHeight: 1
+  controllerWidth: 1
+  controllerCentre: {x: 0, y: 0, z: 0}
 --- !u!1 &632844176
 GameObject:
   m_ObjectHideFlags: 0
@@ -465,6 +465,7 @@ ReflectionProbe:
     serializedVersion: 2
     m_Bits: 4294967295
   m_IntensityMultiplier: 1
+  m_ExposureValue: 0
   m_BlendDistance: 1
   m_HDR: 1
   m_BoxProjection: 0
@@ -679,6 +680,9 @@ MonoBehaviour:
   blendDistance: 0
   weight: 1
   sharedProfile: {fileID: 11400000, guid: 6fbc540ee0e0c624eae5d45096317ca6, type: 2}
+  m_SceneObjectReference:
+    m_OverrideState: 0
+    m_Value: {fileID: 0}
 --- !u!4 &1349061463
 Transform:
   m_ObjectHideFlags: 0
@@ -820,10 +824,10 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::PropObject
   propID: 1
-  controllerHeight: 0
-  controllerWidth: 0
-  controllerCentre: {x: 0, y: 0, z: 0}
   propPrefab: {fileID: 1437628415}
+  controllerHeight: 1
+  controllerWidth: 1
+  controllerCentre: {x: 0, y: 0, z: 0}
 --- !u!1 &1563638450
 GameObject:
   m_ObjectHideFlags: 0

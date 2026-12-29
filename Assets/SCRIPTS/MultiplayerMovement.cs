@@ -2,12 +2,13 @@ using Unity.Cinemachine;
 using Unity.Netcode;
 using UnityEngine;
 using UnityEngine.InputSystem;
-using UnityEngine.SceneManagement;
 
 public class MultiplayerMovement : NetworkBehaviour
 {
     [Header("Player References")]
     [SerializeField] private GameObject player;
+    [Tooltip("The Camera under the player. Empty = found automatically.")]
+    [SerializeField] private Camera playerCamera;
     [SerializeField] private CinemachineCamera playerFPPCamera;
     [SerializeField] private CinemachineCamera playerTPPCamera;
 
@@ -18,107 +19,109 @@ public class MultiplayerMovement : NetworkBehaviour
     [Header("Movement Settings")]
     [SerializeField] private float runSpeed = 5f;
     [SerializeField] private float walkSpeed = 2f;
+    [SerializeField] private float jumpHeight = 1.5f;
+    [SerializeField] private float gravity = -9.81f;
 
+    [Header("Ground Check")]
     [SerializeField] private Transform groundCheck;
     [SerializeField] private Vector3 groundCheckSize = new Vector3(0.2f, 0.05f, 0.2f);
     [SerializeField] private LayerMask groundMask;
 
-    private MultiplayerMovement movementScript;
+    public bool IsGrounded => isGrounded;
+    public bool IsCursorLocked => isCursorLocked;
+
     private CharacterController controller;
-
-    private float xRotation = 0f;
-    private float yRotation = 0f;
-    private bool isCursorLocked = true;
-    private float gravity = -9.81f;
-    private float verticalVelocity = 0f;
-    private bool isGrounded = false;
-
     private CinemachineInputAxisController camController;
     private InputSystem_Actions inputActions;
-    private Vector2 moveInput;
-    private Vector2 lookInput;
-   
-    private void Awake()
-    {
-        movementScript = GetComponent<MultiplayerMovement>();
-        inputActions = new InputSystem_Actions();
+    private InputActionReference lookReference;
 
-        if (SceneManager.GetActiveScene().name == "LobbyScene")
-            movementScript.enabled = false;
-        else
-            movementScript.enabled = true;
-    }
+    private const float FrameRate = 144f;
+    private const float MaxPitch = 89f;
+    private const float GroundedStickVelocity = -2f;
+
+    private float xRotation;
+    private float yRotation;
+    private float verticalVelocity;
+    private bool isGrounded;
+    private bool isCursorLocked;
+
+    private Transform BodyTransform => player != null ? player.transform : transform;
+
     public override void OnNetworkSpawn()
     {
-        if (IsOwner)
-            inputActions.Enable();
+        controller = GetComponent<CharacterController>();
+
+        if (playerCamera == null)
+            playerCamera = GetComponentInChildren<Camera>(true);
+
+        camController = playerTPPCamera != null
+            ? playerTPPCamera.GetComponent<CinemachineInputAxisController>()
+            : null;
+
+        if (!IsOwner)
+        {
+            DisableRemoteCameraRig();
+            enabled = false;
+            return;
+        }
+
+        if (groundCheck == null)
+            Debug.LogWarning("MultiplayerMovement: groundCheck is not assigned, jumping will not work.", this);
+
+        inputActions = new InputSystem_Actions();
+
+        xRotation = 0f;
+        yRotation = BodyTransform.localEulerAngles.y;
+        verticalVelocity = 0f;
+
+        SetupTppCameraInput();
+        LockCursor();
     }
     public override void OnNetworkDespawn()
     {
-        if (IsOwner)
-            inputActions.Disable();
+        if (IsOwner && inputActions != null)
+            UnlockCursor();
     }
-    private void Start()
+    public override void OnDestroy()
     {
-        if (!IsOwner)
-        {
-            if (SceneManager.GetActiveScene().name != "LobbyScene")
-            {
-                playerFPPCamera.enabled = false;
-                playerTPPCamera.enabled = false;
-                GetComponentInChildren<AudioListener>().enabled = false;
-                return;
-            }
-        }
-        controller = GetComponent<CharacterController>();
-        camController = playerTPPCamera.GetComponent<CinemachineInputAxisController>();
-        Debug.Log((int)NetworkManager.Singleton.LocalClientId);
-        camController.PlayerIndex = (int)NetworkManager.Singleton.LocalClientId;
-        SetSensitivity();
+        if (lookReference != null)
+            Destroy(lookReference);
 
-        foreach (var controller in camController.Controllers)
-            if (controller.Name == "Look Orbit Y")
-                controller.Input.InputAction = InputActionReference.Create(inputActions.Player.Look); 
+        inputActions?.Dispose();
+        inputActions = null;
+
+        base.OnDestroy();
     }
+
     private void Update()
     {
-        if (IsOwner)
+        if (!IsSpawned || !IsOwner || controller == null || inputActions == null)
+            return;
+
+        HandleMenuToggle();
+        if (!isCursorLocked && JoinedLobby.Instance != null && !JoinedLobby.Instance.gameObject.activeSelf)
+            SetMenuOpen(false);
+
+        Vector2 moveInput = Vector2.zero;
+        if (isCursorLocked)
         {
-            if (isGrounded && verticalVelocity <= 0f)
-                 verticalVelocity = -2f;
-
-            if (isCursorLocked)
-            {
-                moveInput = inputActions.Player.Move.ReadValue<Vector2>();
-                lookInput = inputActions.Player.Look.ReadValue<Vector2>();
-
-                PlayerMovement();       // (currently client sided)
-                CameraMovement();
-
-                isGrounded = Physics.CheckBox(groundCheck.position, groundCheckSize, Quaternion.identity, groundMask);
-
-                if (inputActions.Player.Jump.WasPressedThisFrame())
-                    if (isGrounded)
-                        verticalVelocity = Mathf.Sqrt(-3f * gravity);
-            }
-            
-            controller.Move(verticalVelocity * Vector2.up * Time.deltaTime);
-            verticalVelocity += gravity * Time.deltaTime;
-
-            if (Keyboard.current.escapeKey.wasPressedThisFrame)
-            {
-                if (isCursorLocked)
-                {
-                    UnlockCursor();
-                    JoinedLobby.Instance.gameObject.SetActive(true);
-                }
-                else
-                {
-                    LockCursor();
-                    JoinedLobby.Instance.gameObject.SetActive(false);
-                }
-            }
+            moveInput = inputActions.Player.Move.ReadValue<Vector2>();
+            ApplyLook(inputActions.Player.Look.ReadValue<Vector2>());
         }
+
+        isGrounded = CheckGroundBox() || controller.isGrounded;
+
+        if (isGrounded && verticalVelocity < 0f)
+            verticalVelocity = GroundedStickVelocity;
+
+        if (isCursorLocked && isGrounded && inputActions.Player.Jump.WasPressedThisFrame())
+            verticalVelocity = Mathf.Sqrt(2f * jumpHeight * Mathf.Abs(gravity));
+
+        verticalVelocity -= Mathf.Abs(gravity) * Time.deltaTime;
+
+        Vector3 velocity = GetHorizontalVelocity(moveInput);
+        velocity.y = verticalVelocity;
+        controller.Move(velocity * Time.deltaTime);
     }
     private void OnDrawGizmosSelected()
     {
@@ -129,67 +132,108 @@ public class MultiplayerMovement : NetworkBehaviour
         Gizmos.matrix = Matrix4x4.TRS(groundCheck.position, groundCheck.rotation, Vector3.one);
         Gizmos.DrawWireCube(Vector3.zero, groundCheckSize * 2f);
     }
+    private Vector3 GetHorizontalVelocity(Vector2 moveInput)
+    {
+        Transform body = BodyTransform;
+
+        Vector3 direction = body.forward * moveInput.y + body.right * moveInput.x;
+        direction.y = 0f;
+        direction = Vector3.ClampMagnitude(direction, 1f);
+
+        float speed = inputActions.Player.Sprint.IsPressed() ? walkSpeed : runSpeed;
+        return direction * speed;
+    }
+    private void ApplyLook(Vector2 look)
+    {
+        float scale = 1f / FrameRate;
+
+        xRotation = Mathf.Clamp(xRotation - look.y * ySensitivity * scale, -MaxPitch, MaxPitch);
+        yRotation += look.x * xSensitivity * scale;
+
+        if (playerFPPCamera != null)
+            playerFPPCamera.transform.localRotation = Quaternion.Euler(xRotation, 0f, 0f);
+
+        BodyTransform.localRotation = Quaternion.Euler(0f, yRotation, 0f);
+    }
+    private bool CheckGroundBox()
+    {
+        if (groundCheck == null) return false;
+
+        return Physics.CheckBox(groundCheck.position, groundCheckSize, groundCheck.rotation,
+            groundMask, QueryTriggerInteraction.Ignore);
+    }
+    private void HandleMenuToggle()
+    {
+        Keyboard keyboard = Keyboard.current;
+        if (keyboard == null || !keyboard.escapeKey.wasPressedThisFrame)
+            return;
+
+        SetMenuOpen(isCursorLocked);
+    }
+    public void SetMenuOpen(bool open)
+    {
+        if (open) UnlockCursor();
+        else LockCursor();
+
+        if (JoinedLobby.Instance != null)
+            JoinedLobby.Instance.gameObject.SetActive(open);
+    }
     private void LockCursor()
     {
         Cursor.lockState = CursorLockMode.Locked;
         Cursor.visible = false;
         isCursorLocked = true;
+
         inputActions.Enable();
+        if (camController != null) camController.enabled = true;
     }
     private void UnlockCursor()
     {
         Cursor.lockState = CursorLockMode.None;
         Cursor.visible = true;
         isCursorLocked = false;
+
         inputActions.Disable();
+        if (camController != null) camController.enabled = false;
+    }
+    private void SetupTppCameraInput()
+    {
+        if (camController == null) return;
+
+        camController.PlayerIndex = -1;
+
+        lookReference = InputActionReference.Create(inputActions.Player.Look);
+        foreach (var ctrl in camController.Controllers)
+        {
+            if (ctrl.Name == "Look Orbit Y")
+                ctrl.Input.InputAction = lookReference;
+        }
+
+        SetSensitivity();
     }
     public void SetSensitivity()
     {
+        if (camController == null) return;
+
         foreach (var controller in camController.Controllers)
             if (controller.Name == "Look Orbit Y")
                 controller.Input.Gain = -ySensitivity;
     }
-    private void CameraMovement()
+    private void DisableRemoteCameraRig()
     {
-        float mouseX = lookInput.x * xSensitivity * Time.deltaTime;
-        float mouseY = lookInput.y * ySensitivity * Time.deltaTime;
+        if (playerFPPCamera != null) playerFPPCamera.enabled = false;
+        if (playerTPPCamera != null) playerTPPCamera.enabled = false;
+        if (camController != null) camController.enabled = false;
 
-        xRotation -= mouseY;
-        yRotation += mouseX;
-        xRotation = Mathf.Clamp(xRotation, -90f, 90f);
-
-        playerFPPCamera.transform.localRotation = Quaternion.Euler(xRotation, 0f, 0f);
-        player.transform.localRotation = Quaternion.Euler(0f, yRotation, 0f);
-    }
-    private void PlayerMovement()       // Local movement of player
-    {
-        Vector3 moveDirection = (transform.forward * moveInput.y + transform.right * moveInput.x).normalized;
-        moveDirection.y = 0f;
-        Vector3 velocity;
-
-        velocity = moveDirection * (inputActions.Player.Sprint.IsPressed() ? walkSpeed : runSpeed);
-        controller.Move(velocity * Time.deltaTime);
-    }
-    private void MovePlayerServerAuth()  // Server Movement of Player
-    {
-        float moveX = Input.GetAxis("Horizontal");
-        float moveZ = Input.GetAxis("Vertical");
-        MovePlayerServerRpc(moveX, moveZ);
-    }
-    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Everyone)]
-    private void MovePlayerServerRpc(float moveX, float moveZ)
-    {
-        Vector3 moveDirection = (Camera.main.transform.forward * moveZ + Camera.main.transform.right * moveX).normalized;
-        moveDirection.y = 0f;
-        Vector3 velocity;
-
-        if (Input.GetKey(KeyCode.LeftShift))
+        if (playerCamera != null)
         {
-            velocity = moveDirection * runSpeed;
-        }
-        else
-        {
-            velocity = moveDirection * walkSpeed;
+            playerCamera.enabled = false;
+
+            AudioListener listener = playerCamera.GetComponent<AudioListener>();
+            if (listener != null) listener.enabled = false;
+
+            CinemachineBrain brain = playerCamera.GetComponent<CinemachineBrain>();
+            if (brain != null) brain.enabled = false;
         }
     }
 }
