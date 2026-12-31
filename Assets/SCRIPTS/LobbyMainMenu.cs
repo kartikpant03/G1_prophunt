@@ -1,8 +1,9 @@
-using UnityEngine;
-using UnityEngine.UI;
+using System.Collections.Generic;
 using TMPro;
 using Unity.Services.Lobbies.Models;
-using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+using UnityEngine.UI;
 
 public class MainLobby : MonoBehaviour
 {
@@ -18,6 +19,8 @@ public class MainLobby : MonoBehaviour
     [SerializeField] private Transform lobbyContainer;
     [SerializeField] private Transform lobbyTemplate;
     [SerializeField] private TextMeshProUGUI clientNameLobby;
+
+    private bool returningToLobby;
 
     private void Awake()
     {
@@ -37,25 +40,36 @@ public class MainLobby : MonoBehaviour
 
         createLobby.onClick.AddListener(() =>
         {
+            if (CreateLobby.Instance == null)
+                return;
             CreateLobby.Instance.gameObject.SetActive(true);
             gameObject.SetActive(false);
         });
+
         quickJoin.onClick.AddListener(() =>
         {
+            if (!CanStartSession())
+                return;
             gameObject.SetActive(false);
             SceneLoader.Load(SceneLoader.Scene.MultiplayerScene);
             LobbySettings.Instance.QuickJoinLobby();
         });
+
         joinCode.onClick.AddListener(() =>
         {
+            string code = inputCode.text.Trim();
+            if (code.Length == 0 || !CanStartSession())
+                return;
             gameObject.SetActive(false);
             SceneLoader.Load(SceneLoader.Scene.MultiplayerScene);
-            LobbySettings.Instance.JoinLobbyByCode(inputCode.text);
+            LobbySettings.Instance.JoinLobbyByCode(code);
         });
+
         exitMainMenu.onClick.AddListener(() =>
         {
             gameObject.SetActive(false);
-            HomeMenu.Instance.gameObject.SetActive(true);
+            if (HomeMenu.Instance != null)
+                HomeMenu.Instance.gameObject.SetActive(true);
         });
     }
     private void Start()
@@ -63,6 +77,37 @@ public class MainLobby : MonoBehaviour
         LobbySettings.Instance.LobbyListChanged += LobbySettings_LobbyListChanged;
         UpdateLobbyList(new List<Lobby>());
         lobbyTemplate.gameObject.SetActive(false);
+    }
+    private void OnDestroy()
+    {
+        SceneManager.sceneLoaded -= OnSceneLoaded;
+
+        LobbySettings.Instance.LobbyListChanged -= LobbySettings_LobbyListChanged;
+        if (Instance == this)
+            Instance = null;
+    }
+    private static bool CanStartSession()
+    {
+        return LobbySettings.Instance != null && LobbySettings.Instance.CanStartSession;
+    }
+    private void OnSceneLoaded(Scene scene, LoadSceneMode mode)
+    {
+        if (scene.name == SceneLoader.Scene.LoadingScene.ToString())
+            returningToLobby = true;
+
+        else if (scene.name == SceneLoader.Scene.LobbyScene.ToString() && returningToLobby)
+        {
+            returningToLobby = false;
+            ShowMainMenu();
+        }
+    }
+    private void ShowMainMenu()
+    {
+        if (HomeMenu.Instance != null) HomeMenu.Instance.gameObject.SetActive(false);
+        if (CreateLobby.Instance != null) CreateLobby.Instance.gameObject.SetActive(false);
+        if (JoinedLobby.Instance != null) JoinedLobby.Instance.gameObject.SetActive(false);
+
+        gameObject.SetActive(true);
     }
     private void LobbySettings_LobbyListChanged(object sender, LobbySettings.LobbyListChangedEventArgs e)
     {
@@ -89,8 +134,5 @@ public class MainLobby : MonoBehaviour
         PlayerPrefs.SetString("PlayerName", newName);
         PlayerPrefs.Save();
     }
-    private void OnDestroy()
-    {
-        LobbySettings.Instance.LobbyListChanged -= LobbySettings_LobbyListChanged;
-    }
+
 }

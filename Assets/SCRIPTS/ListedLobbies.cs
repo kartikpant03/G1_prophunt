@@ -3,6 +3,7 @@ using Unity.Services.Lobbies.Models;
 using UnityEngine;
 using UnityEngine.UI;
 
+[RequireComponent(typeof(Button))]
 public class LobbyListJoin : MonoBehaviour
 {
     [SerializeField] private TextMeshProUGUI joinLobbyName;
@@ -13,9 +14,11 @@ public class LobbyListJoin : MonoBehaviour
     {
         GetComponent<Button>().onClick.AddListener(() =>
         {
+            if (MainLobby.Instance != null)
+                MainLobby.Instance.gameObject.SetActive(false);
+
             SceneLoader.Load(SceneLoader.Scene.MultiplayerScene);
             LobbySettings.Instance.JoinLobbyByID(lobby.Id);
-            MainLobby.Instance.gameObject.SetActive(false);
         });
     }
     public void SetLobby(Lobby lobby)

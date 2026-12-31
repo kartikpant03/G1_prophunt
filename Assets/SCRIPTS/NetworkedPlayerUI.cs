@@ -1,22 +1,17 @@
 using UnityEngine;
-using Unity.Netcode;
 
 public class NetworkedPlayerUI : MonoBehaviour
 {
-    private Camera localCamera;
-
-    private void Start()
+    private void LateUpdate()
     {
-        if (!NetworkManager.Singleton.IsClient && !NetworkManager.Singleton.IsHost)
+        Camera cam = Camera.main;
+        if (cam == null)
             return;
 
-        localCamera = Camera.main; 
-    }
-    private void Update()
-    {
-        if (localCamera == null) 
+        Vector3 away = transform.position - cam.transform.position;
+        if (away.sqrMagnitude < 0.0001f)
             return;
 
-        transform.rotation = Quaternion.LookRotation(transform.position - localCamera.transform.position);
+        transform.rotation = Quaternion.LookRotation(away);
     }
 }

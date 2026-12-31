@@ -41,12 +41,13 @@ public class LobbySettings : MonoBehaviour
     private bool isBusy;
     private bool isListing;
     private string activeVoiceRoom;
+    public bool CanStartSession => !isBusy && joinedLobby == null;
 
     private void Awake()
     {
         if (Instance != null && Instance != this)
         {
-            enabled = false;        // the duplicate must not run Start / Update
+            enabled = false;
             Destroy(gameObject);
             return;
         }

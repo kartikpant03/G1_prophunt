@@ -12,37 +12,68 @@ public class CreateLobby : MonoBehaviour
     [SerializeField] private TMP_InputField lobbyName;
     [SerializeField] private TMP_InputField maxPeople;
 
-    public int maxPlayers;
+    [Header("Allowed player count")]
+    [SerializeField] private int minPlayers = 2;
+    [SerializeField] private int maxPlayersLimit = 16;
+    [SerializeField] private int defaultPlayers = 4;
+    public int maxPlayers = 20;
 
     private void Awake()
     {
         if (Instance != null && Instance != this)
         {
+            enabled = false;
             Destroy(gameObject);
             return;
         }
 
         Instance = this;
-        gameObject.SetActive(false);
 
         exitLobbyButton.onClick.AddListener(() =>
         {
             gameObject.SetActive(false);
-            MainLobby.Instance.gameObject.SetActive(true);
+
+            if (MainLobby.Instance != null)
+                MainLobby.Instance.gameObject.SetActive(true);
         });
-        createPublic.onClick.AddListener(() =>
-        {
-            maxPlayers = int.Parse(maxPeople.text);
-            SceneLoader.Load(SceneLoader.Scene.MultiplayerScene);
-            LobbySettings.Instance.CreateNewLobby(lobbyName.text, false);
-            gameObject.SetActive(false);
-        });
-        createPrivate.onClick.AddListener(() =>
-        {
-            maxPlayers = int.Parse(maxPeople.text);
-            SceneLoader.Load(SceneLoader.Scene.MultiplayerScene);
-            LobbySettings.Instance.CreateNewLobby(lobbyName.text, true);
-            gameObject.SetActive(false);
-        });
+   
+
+        maxPeople.contentType = TMP_InputField.ContentType.IntegerNumber;
+        maxPeople.characterLimit = 3;
+
+        createPublic.onClick.AddListener(() => CreateNewLobby(false));
+        createPrivate.onClick.AddListener(() => CreateNewLobby(true));
+
+        gameObject.SetActive(false);
+    }
+    private void OnDestroy()
+    {
+        if (Instance == this)
+            Instance = null;
+    }
+    private void CreateNewLobby(bool isPrivate)
+    {
+        LobbySettings settings = LobbySettings.Instance;
+        if (settings == null || !settings.CanStartSession)
+            return;
+
+        maxPlayers = ReadMaxPlayers();
+
+        SceneLoader.Load(SceneLoader.Scene.MultiplayerScene);
+        LobbySettings.Instance.CreateNewLobby(lobbyName.text, isPrivate);
+        gameObject.SetActive(false);
+    }
+
+    private int ReadMaxPlayers()
+    {
+        int min = Mathf.Max(1, minPlayers);
+        int max = Mathf.Max(min, maxPlayersLimit);
+
+        if (!int.TryParse(maxPeople.text, out int value))
+            value = defaultPlayers;
+
+        value = Mathf.Clamp(value, min, max);
+        maxPeople.SetTextWithoutNotify(value.ToString());
+        return value;
     }
 }

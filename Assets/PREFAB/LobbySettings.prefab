@@ -8147,7 +8147,7 @@ MonoBehaviour:
   clientName: {fileID: 9035352425864318298}
   lobbyContainer: {fileID: 4407685660345358235}
   lobbyTemplate: {fileID: 10473408154255855}
-  clientNameLobby: {fileID: 0}
+  clientNameLobby: {fileID: 5021040184329371661}
 --- !u!1 &6176410002670284221
 GameObject:
   m_ObjectHideFlags: 0
@@ -11092,7 +11092,10 @@ MonoBehaviour:
   exitLobbyButton: {fileID: 5361572216448361549}
   lobbyName: {fileID: 9109813178479182208}
   maxPeople: {fileID: 8866721751987663182}
-  maxPlayers: 0
+  minPlayers: 2
+  maxPlayersLimit: 16
+  defaultPlayers: 4
+  maxPlayers: 20
 --- !u!1 &9094598189569857900
 GameObject:
   m_ObjectHideFlags: 0

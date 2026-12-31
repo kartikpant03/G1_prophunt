@@ -12,14 +12,12 @@ public class HomeMenu : MonoBehaviour
     [SerializeField] private Button characterPanelExit;
     [SerializeField] private Button[] changeModelsButton;
 
-    private void Start()
-    {
-        characterPanel.SetActive(false);
-    }
+
     private void Awake()
     {
         if (Instance != null && Instance != this)
         {
+            enabled = false;
             Destroy(gameObject);
             return;
         }
@@ -28,27 +26,46 @@ public class HomeMenu : MonoBehaviour
 
         playGame.onClick.AddListener(() =>
         {
-            MainLobby.Instance.gameObject.SetActive(true);
+            if (MainLobby.Instance != null)
+                MainLobby.Instance.gameObject.SetActive(true);
+
             gameObject.SetActive(false);
         });
+
         quitGame.onClick.AddListener(() =>
         {
-            Application.Quit();
+#if UNITY_EDITOR
+            UnityEditor.EditorApplication.isPlaying = false;
+#else
+        Application.Quit();
+#endif
         });
         changeCharacter.onClick.AddListener(() =>
         {
             characterPanel.SetActive(true);
             changeCharacter.gameObject.SetActive(false);
         });
-        characterPanelExit.onClick.AddListener(() =>
-        {
-            characterPanel.SetActive(false);
-            changeCharacter.gameObject.SetActive(true);
-        });
+        changeCharacter.onClick.AddListener(() => SetCharacterPanel(true));
+        characterPanelExit.onClick.AddListener(() => SetCharacterPanel(false));
+
         for (int i = 0; i < changeModelsButton.Length; i++)
         {
             int index = i;
-            changeModelsButton[i].onClick.AddListener(() => SwitchCharacter.Instance.SelectCharacter(index));
+            changeModelsButton[i].onClick.AddListener(() => 
+            {
+                if (SwitchCharacter.Instance != null)
+                    SwitchCharacter.Instance.SelectCharacter(index);
+            });
         }
+        SetCharacterPanel(false);
+    }
+    private void Start()
+    {
+        characterPanel.SetActive(false);
+    }
+    private void SetCharacterPanel(bool open)
+    {
+        characterPanel.SetActive(open);
+        changeCharacter.gameObject.SetActive(!open);
     }
 }
